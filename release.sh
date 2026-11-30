@@ -117,8 +117,15 @@ deployment_id="$(awk '/Deployment ID:/{print $3}' "$upload_log" | tail -n 1)"
 [[ "$deployment_id" =~ ^[0-9A-Fa-f-]{36}$ ]] ||
   die "Could not parse deployment ID from upload output"
 
-./publish-central.sh publish "$deployment_id" --yes
-./publish-central.sh verify "$VERSION"
+deployment_id_file="$PROJECT_ROOT/build/central-publishing/$VERSION/deployment-id.txt"
+printf '%s\n' "$deployment_id" >"$deployment_id_file"
+echo "Deployment ID: $deployment_id"
+echo "Deployment record: $deployment_id_file"
+
+./publish-central.sh publish "$deployment_id" --yes || die \
+  "Central publish did not complete. Resume with: ./publish-central.sh publish $deployment_id --yes"
+./publish-central.sh verify "$VERSION" || die \
+  "Maven Central publish completed, but public verification failed. Rerun: ./publish-central.sh verify $VERSION"
 
 cat <<EOF
 

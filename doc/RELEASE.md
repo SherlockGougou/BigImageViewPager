@@ -89,6 +89,22 @@ git commit -m "release: androidx-9.2.5"
 
 不加 `--yes` 时，脚本会在上传前询问一次；`--skip-checks` 只用于已经单独完成构建和测试的场景。
 
+`release.sh` 会把 deployment ID 保存到：
+
+```text
+build/central-publishing/<version>/deployment-id.txt
+```
+
+如果上传已经成功，但后续 publish 或公开仓库校验失败，不要重新打包和上传。使用保存的 deployment ID 继续：
+
+```bash
+./publish-central.sh status <deployment-id>
+./publish-central.sh publish <deployment-id> --yes
+./publish-central.sh verify <version>
+```
+
+`publish-central.sh` 会重试 Central API 的瞬时 TLS、5xx 和无效 JSON；publish 请求连接中断时会先查询部署状态，避免把已受理的发布误判为失败。公开仓库校验会等待 Maven Central/CDN 同步。
+
 ### 3. GitHub tag 和 Release
 
 Maven 验证通过后再创建 tag，避免 tag 指向未经发布的版本：
