@@ -223,6 +223,28 @@ implementation "com.gouqinglin:BigImageViewPager:androidx-9.2.4"
 implementation "com.gouqinglin:BigImageViewPager-media3:androidx-9.2.4"
 ```
 
+## 2026-11-30 androidx-9.2.5 发布记录
+
+| 项目 | 值 |
+| --- | --- |
+| Git commit | 修复 `3a3a661`，版本 `0627dcd` |
+| Tag / GitHub Release | `androidx-9.2.5` |
+| Central deployment ID | `1c47ab9a-a980-4128-856e-88374684bc23` |
+| Central 状态 | `PUBLISHED` |
+| 核心库 SHA-1 | `9a210c736726fdfb6efc893333e1e58550ad2055` |
+| Media3 SHA-1 | `95888a1d4e0e4fb97732e482acdd22ef98abeecf` |
+| 测试设备 | Pixel 4 / Android API 37 |
+| 测试结果 | 22 项 instrumentation 测试通过 |
+
+本次修复 `#233` 的本地 URI 预览和不可读文件错误态；图片与视频均支持 `content://`、`file://`、原始路径和资源 URI。
+
+公开坐标：
+
+```gradle
+implementation "com.gouqinglin:BigImageViewPager:androidx-9.2.5"
+implementation "com.gouqinglin:BigImageViewPager-media3:androidx-9.2.5"
+```
+
 ## 安全检查清单
 
 - 发布前确认 `VERSION_NAME`、README 依赖示例、Central 文档示例一致。
