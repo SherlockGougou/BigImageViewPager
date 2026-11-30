@@ -44,6 +44,7 @@ import cc.shinichi.library.util.PhoneUtil
 import cc.shinichi.library.util.SLog
 import cc.shinichi.library.util.ToastUtil
 import cc.shinichi.library.util.UIUtil
+import cc.shinichi.library.util.UtilExt.toLocalImageUri
 
 /**
  * @author 工藤
@@ -401,6 +402,11 @@ class ImagePreviewActivity : AppCompatActivity(), Handler.Callback, View.OnClick
                     message?.apply {
                         handlerHolder?.sendMessage(message)
                     }
+                    return true
+                }
+                if (path.toLocalImageUri() != null) {
+                    gone()
+                    fragmentList[currentItem].onOriginal()
                     return true
                 }
                 loadOriginImage(path)

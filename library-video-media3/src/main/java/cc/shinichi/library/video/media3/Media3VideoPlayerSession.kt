@@ -38,7 +38,10 @@ internal class Media3VideoPlayerSession(
 
     override fun setMediaSource(url: String, isLocalFile: Boolean) {
         if (isLocalFile) {
-            val mediaItem = MediaItem.fromUri(Uri.fromFile(File(url)))
+            val uri = Uri.parse(url).let { parsed ->
+                if (parsed.scheme == null && url.startsWith("/")) Uri.fromFile(File(url)) else parsed
+            }
+            val mediaItem = MediaItem.fromUri(uri)
             val dataSourceFactory = DefaultDataSource.Factory(context)
             val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
             player.setMediaSource(mediaSource)

@@ -14,6 +14,9 @@
   limitations under the License.
   -->
 <paths>
+    <cache-path
+        name="cache_path"
+        path="." />
     <external-path
         name="external_path"
         path="." />

@@ -1,5 +1,6 @@
 package cc.shinichi.library.ui
 
+import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PointF
@@ -20,7 +21,6 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.core.net.toUri
 import androidx.core.view.isVisible
 import androidx.fragment.app.Fragment
 import cc.shinichi.library.ImagePreview
@@ -51,6 +51,7 @@ import cc.shinichi.library.util.SLog
 import cc.shinichi.library.util.ToastUtil
 import cc.shinichi.library.util.UIUtil
 import cc.shinichi.library.util.UtilExt.isLocalFile
+import cc.shinichi.library.util.UtilExt.toLocalImageUri
 import cc.shinichi.library.util.VideoPlayerHelper
 import com.bumptech.glide.Glide
 import com.bumptech.glide.integration.webp.decoder.WebpDrawable
@@ -63,6 +64,7 @@ import com.bumptech.glide.load.resource.gif.GifDrawable
 import com.bumptech.glide.request.RequestListener
 import com.bumptech.glide.request.target.Target
 import java.io.File
+import java.io.FileNotFoundException
 import java.util.Locale
 import kotlin.math.abs
 
@@ -102,6 +104,7 @@ class ImagePreviewFragment : Fragment() {
     private var onPausePlaying = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var loadGeneration = 0
+    private var localLoadGeneration = 0
 
     // 用于保存缩略图的缩放状态，以便原图加载成功后恢复
     private var savedScale: Float? = null
@@ -135,6 +138,7 @@ class ImagePreviewFragment : Fragment() {
     }
 
     private fun initData() {
+        localLoadGeneration++
         initParams()
         SLog.d(TAG, "initData: position = $position")
         val type = imageInfo?.type
@@ -348,7 +352,7 @@ class ImagePreviewFragment : Fragment() {
         val cacheFile = getGlideCacheFile(imagePreviewActivity!!, originPathUrl)
         if (cacheFile != null && cacheFile.exists()) {
             SLog.d(TAG, "initImageType: original exist, originPathUrl = $originPathUrl")
-            loadLocalImage(originPathUrl.toString(), cacheFile)
+            loadLocalFile(originPathUrl.toString(), cacheFile)
         } else {
             SLog.d(TAG, "initImageType: original not exist, finalLoadUrl = $finalLoadUrl")
             loadImage(finalLoadUrl.toString(), originPathUrl.toString())
@@ -570,6 +574,13 @@ class ImagePreviewFragment : Fragment() {
     private fun loadOriginal() {
         val activity = liveActivity() ?: return
         val originalUrl = imageInfo?.originUrl.toString()
+        val localUri = originalUrl.toLocalImageUri()
+        if (localUri != null) {
+            progressBar?.visibility = View.VISIBLE
+            loadLocalImage(originalUrl, localUri)
+            return
+        }
+
         val cacheFile = getGlideCacheFile(activity, imageInfo?.originUrl) ?: return
         if (!cacheFile.exists()) return
 
@@ -791,9 +802,9 @@ class ImagePreviewFragment : Fragment() {
 
     private fun loadImage(url: String, originPathUrl: String) {
         val activity = liveActivity() ?: return
-        if (url.isLocalFile()) {
-            // 本地图片，直接加载
-            loadLocalImage(url, File(url))
+        val localUri = url.toLocalImageUri()
+        if (localUri != null) {
+            loadLocalImage(url, localUri)
             return
         }
 
@@ -822,7 +833,7 @@ class ImagePreviewFragment : Fragment() {
                     dataSource: DataSource,
                     isFirstResource: Boolean
                 ): Boolean {
-                    loadLocalImage(url, resource)
+                    loadLocalFile(url, resource)
                     return true
                 }
             })
@@ -849,7 +860,7 @@ class ImagePreviewFragment : Fragment() {
                     return@post
                 }
                 if (downloadFile != null && downloadFile.exists() && downloadFile.length() > 0) {
-                    loadLocalImage(originPathUrl, downloadFile)
+                    loadLocalFile(originPathUrl, downloadFile)
                 } else {
                     loadFailed(e)
                 }
@@ -857,29 +868,87 @@ class ImagePreviewFragment : Fragment() {
         }.start()
     }
 
-    private fun loadLocalImage(
-        imageUrl: String,
-        resource: File
-    ) {
-        if (liveActivity() == null) {
+    private fun loadLocalFile(imageUrl: String, file: File) {
+        if (!file.isFile || !file.canRead()) {
+            loadFailed(FileNotFoundException("Unable to read local image: ${file.absolutePath}"))
             return
         }
-        val imagePath = resource.absolutePath
-        val isLoadWithSubsample = ImageUtil.isLoadWithSubsampling(imageUrl, imagePath)
-        if (isLoadWithSubsample) {
-            SLog.d(TAG, "loadLocalImage -> loadImageWithSubsample")
-            loadLocalImageWithSubsample(imagePath)
-        } else {
-            SLog.d(TAG, "loadLocalImage -> loadImageWithPhotoView")
-            loadLocalImageWithPhotoView(imageUrl, imagePath)
+        loadLocalImage(imageUrl, Uri.fromFile(file))
+    }
+
+    private fun loadLocalImage(imageUrl: String, uri: Uri) {
+        val activity = liveActivity() ?: return
+        if (isAssetUri(uri) || uri.scheme == "android.resource") {
+            loadLocalImageWithPhotoView(imageUrl, uri, null)
+            return
         }
+
+        val generation = ++localLoadGeneration
+        val appContext = activity.applicationContext
+        Thread({
+            val result = runCatching {
+                val metadata = ImageUtil.readMetadata(appContext, uri)
+                val shouldUseSubsampling = metadata.isSizeValid && shouldLoadWithSubsampling(
+                    appContext,
+                    imageUrl,
+                    uri,
+                    metadata
+                )
+                metadata to shouldUseSubsampling
+            }
+            mainHandler.post {
+                if (generation != localLoadGeneration || liveActivity() == null) {
+                    return@post
+                }
+                result.onSuccess { (metadata, shouldUseSubsampling) ->
+                    if (shouldUseSubsampling) {
+                        SLog.d(TAG, "loadLocalImage -> loadImageWithSubsample, uri = $uri")
+                        loadLocalImageWithSubsample(uri, metadata)
+                    } else {
+                        SLog.d(TAG, "loadLocalImage -> loadImageWithPhotoView, uri = $uri")
+                        loadLocalImageWithPhotoView(imageUrl, uri, metadata)
+                    }
+                }.onFailure { e ->
+                    SLog.e(TAG, "loadLocalImage failed, uri = $uri", e)
+                    loadFailed(e)
+                }
+            }
+        }, "BigImageViewPager-Metadata").start()
+    }
+
+    private fun isAssetUri(uri: Uri): Boolean {
+        return uri.scheme == "file" && uri.path?.startsWith("/android_asset/") == true
+    }
+
+    private fun shouldLoadWithSubsampling(
+        context: Context,
+        imageUrl: String,
+        uri: Uri,
+        metadata: ImageUtil.ImageMetadata
+    ): Boolean {
+        if (metadata.matchesType("gif", "avif")) return false
+        if (metadata.matchesType("webp")) {
+            return !ImageUtil.isAnimatedWebp(context, uri)
+        }
+        if (metadata.matchesType("jpeg", "jpg", "png", "bmp", "heif", "heic")) {
+            return true
+        }
+
+        val lowerUrl = imageUrl.lowercase(Locale.ROOT)
+        return lowerUrl.endsWith(".jpg") ||
+            lowerUrl.endsWith(".jpeg") ||
+            lowerUrl.endsWith(".png") ||
+            lowerUrl.endsWith(".bmp") ||
+            lowerUrl.endsWith(".heif") ||
+            lowerUrl.endsWith(".heic") ||
+            (lowerUrl.endsWith(".webp") && !ImageUtil.isAnimatedWebp(context, uri))
     }
 
     /**
      * 加载失败的处理
      */
     private fun loadFailed(
-        e: GlideException?
+        e: Throwable?
     ) {
         val activity = liveActivity() ?: return
         progressBar?.visibility = View.GONE
@@ -889,21 +958,36 @@ class ImagePreviewFragment : Fragment() {
         imageSubsample?.setImage(ImageSource.resource(ImagePreview.instance.errorPlaceHolder))
         if (ImagePreview.instance.isShowErrorToast) {
             var errorMsg = activity.getString(R.string.toast_load_failed)
-            if (e != null) {
-                errorMsg = e.localizedMessage as String
-            }
+            errorMsg = e?.localizedMessage?.takeIf { it.isNotBlank() } ?: errorMsg
             ToastUtil.showShort(GlobalContext.getContext(), errorMsg)
         }
     }
 
     private fun setImageSubsample(imagePath: String, imageStatic: SubsamplingScaleImageView?) {
+        val activity = liveActivity() ?: return
+        val metadata = try {
+            ImageUtil.readMetadata(activity, Uri.fromFile(File(imagePath)))
+        } catch (e: Exception) {
+            SLog.e(TAG, "Unable to read cached image metadata: $imagePath", e)
+            null
+        }
+        if (metadata != null && metadata.isSizeValid) {
+            setImageSubsample(metadata, imageStatic)
+        }
+    }
+
+    private fun setImageSubsample(
+        metadata: ImageUtil.ImageMetadata,
+        imageStatic: SubsamplingScaleImageView?
+    ) {
+        val activity = liveActivity() ?: return
         imageStatic?.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             SubsamplingScaleImageView.setPreferredBitmapConfig(Bitmap.Config.ARGB_4444)
         } else {
             SubsamplingScaleImageView.setPreferredBitmapConfig(Bitmap.Config.ARGB_8888)
         }
-        val tabletOrLandscape = ImageUtil.isTabletOrLandscape(imagePreviewActivity!!)
+        val tabletOrLandscape = ImageUtil.isTabletOrLandscape(activity)
         if (tabletOrLandscape) {
             // Tablet
             imageStatic?.setMinimumScaleType(SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE)
@@ -914,17 +998,16 @@ class ImagePreviewFragment : Fragment() {
             // Phone
             imageStatic?.setMinimumScaleType(SubsamplingScaleImageView.SCALE_TYPE_CENTER_INSIDE)
             imageStatic?.minScale = 1f
-            val isLongImage = ImageUtil.isLongImage(imagePath)
-            val isWideImage = ImageUtil.isWideImage(imagePath)
+            val imageWidth = metadata.displayWidth
+            val imageHeight = metadata.displayHeight
+            val isLongImage = imageHeight > imageWidth && imageHeight.toFloat() / imageWidth >= 3f
+            val isWideImage = imageWidth > imageHeight && imageWidth.toFloat() / imageHeight >= 3f
             if (isLongImage) {
                 // 长图，高/宽>=3
                 imageStatic?.maxScale =
-                    ImageUtil.getLongImageMaxZoomScale(imagePreviewActivity!!, imagePath)
+                    ImageUtil.getLongImageMaxZoomScale(activity, imageWidth, imageHeight)
                 imageStatic?.setDoubleTapZoomScale(
-                    ImageUtil.getLongImageDoubleZoomScale(
-                        imagePreviewActivity!!,
-                        imagePath
-                    )
+                    ImageUtil.getLongImageDoubleZoomScale(activity, imageWidth)
                 )
                 // 设置长图的默认展示模式：宽度拉满/居中显示
                 when (ImagePreview.instance.longPicDisplayMode) {
@@ -933,90 +1016,95 @@ class ImagePreviewFragment : Fragment() {
 
                     ImagePreview.LongPicDisplayMode.FillWidth -> {
                         imageStatic?.setScaleAndCenter(
-                            ImageUtil.getLongImageFillWidthScale(
-                                this.imagePreviewActivity!!,
-                                imagePath
-                            ), PointF(0f, 0f)
+                            ImageUtil.getLongImageFillWidthScale(activity, imageWidth),
+                            PointF(0f, 0f)
                         )
                     }
                 }
             } else if (isWideImage) {
                 // 宽图，宽/高>=3
                 imageStatic?.maxScale =
-                    ImageUtil.getWideImageMaxZoomScale(imagePreviewActivity!!, imagePath)
+                    ImageUtil.getWideImageMaxZoomScale(activity, imageWidth, imageHeight)
                 imageStatic?.setDoubleTapZoomScale(
-                    ImageUtil.getWideImageDoubleScale(
-                        imagePreviewActivity!!,
-                        imagePath
-                    )
+                    ImageUtil.getWideImageDoubleScale(imageHeight)
                 )
             } else {
                 // 普通图片，其他
                 imageStatic?.maxScale =
-                    ImageUtil.getStandardImageMaxZoomScale(imagePreviewActivity!!, imagePath)
+                    ImageUtil.getStandardImageMaxZoomScale(activity, imageWidth)
                 imageStatic?.setDoubleTapZoomScale(
-                    ImageUtil.getStandardImageDoubleScale(
-                        imagePreviewActivity!!,
-                        imagePath
-                    )
+                    ImageUtil.getStandardImageDoubleScale(activity, imageWidth, imageHeight)
                 )
             }
         }
     }
 
-    private fun loadLocalImageWithSubsample(
-        imagePath: String
-    ) {
+    private fun loadLocalImageWithSubsample(uri: Uri, metadata: ImageUtil.ImageMetadata) {
         if (liveActivity() == null) {
             return
         }
         imagePhotoView?.visibility = View.GONE
         imageSubsample?.visibility = View.VISIBLE
-        val imageSource = ImageSource.uri(Uri.fromFile(File(imagePath)))
-        if (ImageUtil.isBmpImageWithMime(imagePath, imagePath) || ImageUtil.isAvifImageWithMime(imagePath, imagePath)) {
+        val imageSource = ImageSource.uri(uri)
+        if (metadata.matchesType("bmp", "avif")) {
             imageSource.tilingDisabled()
         }
-        imageSubsample?.setImage(imageSource)
         imageSubsample?.setOnImageEventListener(object : SimpleOnImageEventListener() {
             override fun onReady() {
                 SLog.d(TAG, "loadLocalImageWithSubsample: onReady")
                 progressBar?.visibility = View.GONE
             }
+
+            override fun onPreviewLoadError(e: Exception) {
+                SLog.w(TAG, "loadLocalImageWithSubsample: preview failed", e)
+            }
+
+            override fun onImageLoadError(e: Exception) {
+                SLog.e(TAG, "loadLocalImageWithSubsample: image failed", e)
+                loadFailed(e)
+            }
+
+            override fun onTileLoadError(e: Exception) {
+                SLog.w(TAG, "loadLocalImageWithSubsample: tile failed", e)
+            }
         })
+        imageSubsample?.setImage(imageSource)
         // 缩放适配
-        setImageSubsample(imagePath, imageSubsample)
+        setImageSubsample(metadata, imageSubsample)
     }
 
-    private fun loadLocalImageWithPhotoView(imageUrl: String, imagePath: String) {
+    private fun loadLocalImageWithPhotoView(
+        imageUrl: String,
+        uri: Uri,
+        metadata: ImageUtil.ImageMetadata?
+    ) {
         if (liveActivity() == null) {
             return
         }
         imageSubsample?.visibility = View.GONE
         imagePhotoView?.visibility = View.VISIBLE
 
-        val isAnimWebpOrAvif = ImageUtil.isAnimWebp(imageUrl, imagePath) ||
-                ImageUtil.isAvifImageWithMime(imageUrl, imagePath)
         val isResourceImage = ImageUtil.isResourceImage(imageUrl)
+        val lowerUrl = imageUrl.lowercase(Locale.ROOT)
+        val isGif = metadata?.matchesType("gif") == true || lowerUrl.endsWith(".gif")
 
-        if (isAnimWebpOrAvif || isResourceImage) {
-            // WebP 动图 / AVIF / 资源图片
-            loadAnimatedImage(imageUrl, imagePath, isResourceImage)
+        if (!isResourceImage && isGif) {
+            loadGifImage(uri)
         } else {
-            // GIF 动图
-            loadGifImage(imagePath)
+            // WebP 动图 / AVIF / 资源图片及无法通过元数据识别的格式
+            loadAnimatedImage(uri)
         }
     }
 
     /**
      * 加载动画图片（WebP/AVIF）
      */
-    private fun loadAnimatedImage(imageUrl: String, imagePath: String, isResource: Boolean) {
+    private fun loadAnimatedImage(uri: Uri) {
         val activity = liveActivity() ?: return
         val fitCenter: Transformation<Bitmap> = FitCenter()
-        val loadSource = if (isResource) imageUrl.toUri() else imagePath
 
         Glide.with(activity)
-            .load(loadSource)
+            .load(uri)
             .skipMemoryCache(ImagePreview.instance.isSkipLocalCache)
             .diskCacheStrategy(GlideExt.getDiskCacheStrategy())
             .error(ImagePreview.instance.errorPlaceHolder)
@@ -1029,11 +1117,11 @@ class ImagePreviewFragment : Fragment() {
     /**
      * 加载 GIF 图片
      */
-    private fun loadGifImage(imagePath: String) {
+    private fun loadGifImage(uri: Uri) {
         val activity = liveActivity() ?: return
         Glide.with(activity)
             .asGif()
-            .load(imagePath)
+            .load(uri)
             .skipMemoryCache(ImagePreview.instance.isSkipLocalCache)
             .diskCacheStrategy(GlideExt.getDiskCacheStrategy())
             .error(ImagePreview.instance.errorPlaceHolder)
@@ -1044,8 +1132,7 @@ class ImagePreviewFragment : Fragment() {
                     target: Target<GifDrawable?>,
                     isFirstResource: Boolean
                 ): Boolean {
-                    progressBar?.visibility = View.GONE
-                    imageSubsample?.setImage(ImageSource.resource(ImagePreview.instance.errorPlaceHolder))
+                    loadFailed(e)
                     return false
                 }
 
@@ -1074,7 +1161,7 @@ class ImagePreviewFragment : Fragment() {
                 target: Target<T?>,
                 isFirstResource: Boolean
             ): Boolean {
-                progressBar?.visibility = View.GONE
+                loadFailed(e)
                 return false
             }
 
@@ -1093,6 +1180,7 @@ class ImagePreviewFragment : Fragment() {
 
     fun onRelease() {
         loadGeneration++
+        localLoadGeneration++
         mainHandler.removeCallbacksAndMessages(null)
 
         // 清理 Handler 任务，防止内存泄漏

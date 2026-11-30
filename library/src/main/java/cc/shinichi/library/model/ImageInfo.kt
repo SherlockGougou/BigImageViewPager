@@ -17,8 +17,8 @@ enum class Type {
  * @email qinglingou@gmail.com
  *
  * @property type 媒体类型，默认为图片
- * @property thumbnailUrl 缩略图URL
- * @property originUrl 原图/原视频URL
+ * @property thumbnailUrl 缩略图地址，支持 HTTP/HTTPS、content://、file://、资源 URI 和本地文件路径
+ * @property originUrl 原图/原视频地址，支持 HTTP/HTTPS、content://、file://、资源 URI 和本地文件路径
  */
 data class ImageInfo(
     var type: Type = Type.IMAGE,

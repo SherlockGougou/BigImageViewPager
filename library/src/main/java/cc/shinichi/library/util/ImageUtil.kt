@@ -15,6 +15,7 @@ import androidx.annotation.RequiresApi
 import androidx.exifinterface.media.ExifInterface
 import java.io.BufferedReader
 import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -30,6 +31,34 @@ import kotlin.math.max
  */
 object ImageUtil {
     private const val TAG = "ImageUtil"
+    private const val ANIMATED_WEBP_PROBE_SIZE = 4 * 1024
+
+    /**
+     * 文件路径与 content:// 共用的图片元数据。
+     * width/height 保持文件原始方向，显示尺寸由 displayWidth/displayHeight 提供。
+     */
+    internal data class ImageMetadata(
+        val width: Int,
+        val height: Int,
+        val orientation: Int,
+        val mimeType: String
+    ) {
+        val displayWidth: Int
+            get() = if (orientation == 90 || orientation == 270) height else width
+
+        val displayHeight: Int
+            get() = if (orientation == 90 || orientation == 270) width else height
+
+        val isSizeValid: Boolean
+            get() = width > 0 && height > 0
+
+        val subtype: String
+            get() = mimeType.substringAfter('/', "").substringBefore(';').lowercase(Locale.ROOT)
+
+        fun matchesType(vararg types: String): Boolean {
+            return subtype in types
+        }
+    }
 
     @RequiresApi(Build.VERSION_CODES.Q)
     fun Uri.refresh(
@@ -59,6 +88,49 @@ object ImageUtil {
             e.printStackTrace()
         }
         return degree
+    }
+
+    /**
+     * 通过 ContentResolver 读取元数据，兼容 content://、file:// 和原始文件路径转换后的 URI。
+     * URI 无法读取时会抛出异常，由预览页统一展示加载失败状态。
+     */
+    internal fun readMetadata(context: Context, uri: Uri): ImageMetadata {
+        val resolver = context.contentResolver
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val stream = resolver.openInputStream(uri)
+            ?: throw FileNotFoundException("Unable to open image: $uri")
+        stream.use {
+            BitmapFactory.decodeStream(it, null, options)
+        }
+
+        val mimeType = options.outMimeType
+            ?.takeIf { it.isNotBlank() }
+            ?: runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+        return ImageMetadata(
+            width = options.outWidth,
+            height = options.outHeight,
+            orientation = readOrientation(context, uri),
+            mimeType = mimeType.lowercase(Locale.ROOT)
+        )
+    }
+
+    internal fun isAnimatedWebp(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(ANIMATED_WEBP_PROBE_SIZE)
+                var total = 0
+                while (total < buffer.size) {
+                    val count = input.read(buffer, total, buffer.size - total)
+                    if (count <= 0) break
+                    total += count
+                }
+                total > 0 &&
+                    String(buffer, 0, total, Charsets.ISO_8859_1).contains("ANIM")
+            } ?: false
+        } catch (e: Exception) {
+            SLog.w(TAG, "Unable to inspect WebP animation flag: $uri", e)
+            false
+        }
     }
 
     private fun rotateBitmapByDegree(bm: Bitmap, degree: Int): Bitmap {
@@ -95,6 +167,24 @@ object ImageUtil {
             e.printStackTrace()
         }
         return 0
+    }
+
+    private fun readOrientation(context: Context, uri: Uri): Int {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                when (ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                    else -> 0
+                }
+            } ?: 0
+        } catch (e: Exception) {
+            0
+        }
     }
 
     fun getWidthHeight(imagePath: String): IntArray {
@@ -194,57 +284,104 @@ object ImageUtil {
 
     fun getStandardImageMaxZoomScale(context: Context, imagePath: String): Float {
         val wh = getWidthHeight(imagePath)
-        val imageWid = wh[0].toFloat()
+        return getStandardImageMaxZoomScale(context, wh[0])
+    }
+
+    internal fun getStandardImageMaxZoomScale(context: Context, imageWidth: Int): Float {
+        val imageWid = imageWidth.toFloat()
         val phoneWid = PhoneUtil.getPhoneWid().toFloat()
+        if (imageWid <= 0f) return 4f
         return (phoneWid * 4f / imageWid).coerceAtLeast(4f)
     }
 
     fun getStandardImageDoubleScale(context: Context, imagePath: String): Float {
         val widthHeight = getWidthHeight(imagePath)
-        val imageWid = widthHeight[0].toFloat()
-        val imageHei = widthHeight[1].toFloat()
+        return getStandardImageDoubleScale(context, widthHeight[0], widthHeight[1])
+    }
+
+    internal fun getStandardImageDoubleScale(
+        context: Context,
+        imageWidth: Int,
+        imageHeight: Int
+    ): Float {
+        if (imageWidth <= 0 || imageHeight <= 0) return 1f
+        val imageWid = imageWidth.toFloat()
+        val imageHei = imageHeight.toFloat()
         val phoneHei = PhoneUtil.getPhoneHei().toFloat()
         if (imageWid > imageHei) {
             // 宽图，双击放大到高度铺满
             return phoneHei / imageHei
         } else {
-            return getStandardImageMaxZoomScale(context, imagePath) / 2f
+            return getStandardImageMaxZoomScale(context, imageWidth) / 2f
         }
     }
 
     fun getLongImageMaxZoomScale(context: Context, imagePath: String): Float {
         val wh = getWidthHeight(imagePath)
-        val imageWid = wh[0].toFloat()
-        val imageHei = wh[1].toFloat()
+        return getLongImageMaxZoomScale(context, wh[0], wh[1])
+    }
+
+    internal fun getLongImageMaxZoomScale(
+        context: Context,
+        imageWidth: Int,
+        imageHeight: Int
+    ): Float {
+        if (imageWidth <= 0 || imageHeight <= 0) return 1f
+        val imageWid = imageWidth.toFloat()
+        val imageHei = imageHeight.toFloat()
         val phoneWid = PhoneUtil.getPhoneWid().toFloat()
         return max(imageHei / imageWid, phoneWid * 2f / imageWid)
     }
 
     fun getLongImageDoubleZoomScale(context: Context, imagePath: String): Float {
         val wh = getWidthHeight(imagePath)
-        val imageWid = wh[0].toDouble()
+        return getLongImageDoubleZoomScale(context, wh[0])
+    }
+
+    internal fun getLongImageDoubleZoomScale(context: Context, imageWidth: Int): Float {
+        if (imageWidth <= 0) return 1f
+        val imageWid = imageWidth.toDouble()
         val phoneWid = PhoneUtil.getPhoneWid().toDouble()
         return (phoneWid / imageWid).toFloat()
     }
 
     fun getLongImageFillWidthScale(context: Context, imagePath: String): Float {
         val wh = getWidthHeight(imagePath)
-        val imageWid = wh[0].toDouble()
+        return getLongImageFillWidthScale(context, wh[0])
+    }
+
+    internal fun getLongImageFillWidthScale(context: Context, imageWidth: Int): Float {
+        if (imageWidth <= 0) return 1f
+        val imageWid = imageWidth.toDouble()
         val phoneWid = PhoneUtil.getPhoneWid().toDouble()
         return (phoneWid / imageWid).toFloat()
     }
 
     fun getWideImageMaxZoomScale(context: Context, imagePath: String): Float {
         val wh = getWidthHeight(imagePath)
-        val imageWid = wh[0].toFloat()
-        val imageHei = wh[1].toFloat()
+        return getWideImageMaxZoomScale(context, wh[0], wh[1])
+    }
+
+    internal fun getWideImageMaxZoomScale(
+        context: Context,
+        imageWidth: Int,
+        imageHeight: Int
+    ): Float {
+        if (imageWidth <= 0 || imageHeight <= 0) return 1f
+        val imageWid = imageWidth.toFloat()
+        val imageHei = imageHeight.toFloat()
         val phoneHei = PhoneUtil.getPhoneHei().toFloat()
         return max(imageWid / imageHei, phoneHei * 2f / imageHei)
     }
 
     fun getWideImageDoubleScale(context: Context, imagePath: String): Float {
         val wh = getWidthHeight(imagePath)
-        val imageHei = wh[1].toFloat()
+        return getWideImageDoubleScale(wh[1])
+    }
+
+    internal fun getWideImageDoubleScale(imageHeight: Int): Float {
+        if (imageHeight <= 0) return 1f
+        val imageHei = imageHeight.toFloat()
         val phoneHei = PhoneUtil.getPhoneHei().toFloat()
         return phoneHei / imageHei
     }

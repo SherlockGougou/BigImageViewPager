@@ -59,6 +59,23 @@
 - 已添加 `BigImageViewPager-media3`：视频能力自动启用，无需额外初始化。
 - 预览 Activity 结束时会释放视频运行时资源；下次进入会自动重建缓存与播放会话。
 
+#### Step 2.3. 本地图片和 URI 权限
+
+`ImageInfo.thumbnailUrl`、`ImageInfo.originUrl` 以及视频地址支持以下本地形式：
+
+- 原始文件路径，例如 `/storage/emulated/0/Pictures/a.jpg`
+- `file://` URI
+- `content://` URI
+- `android.resource://` URI
+
+`content://` 和 `file://` 会直接交给 `ContentResolver`、Glide 和 SubsamplingScaleImageView 读取，不会先复制整张原图到临时目录。调用方必须保证当前进程拥有读取权限：
+
+- API 33 及以上读取其他应用的图片时，请求 `READ_MEDIA_IMAGES`，或使用 Photo Picker/MediaStore 返回的 URI。
+- API 32 及以下读取共享存储图片时，请求 `READ_EXTERNAL_STORAGE`。
+- 通过 Photo Picker、SAF 或其他应用临时授权得到的 URI，不能先转换成 `/storage/...` 原始路径再传给本库；路径不会继承 URI 的临时授权。
+
+本库不代替宿主申请运行时权限。URI 不存在、授权已失效或原始路径不可读时，预览会显示错误占位图并停止加载动画，不会卡在持续转圈状态。
+
 #### Step 3. 在你app中添加AppGlideModule。需要继承AppGlideModule并添加以下代码到对应的重载方法中，例如：
 
 ```
@@ -187,7 +204,7 @@ ImagePreview.getInstance()
 ```
 
 - 未设置提供器或返回 `null` 时，保持完整 URL 缓存键；返回空白字符串会抛出异常。
-- 提供器只接收 HTTP/HTTPS URL。本地文件、`content://` 和资源 URI 保持原有加载方式。
+- 提供器只接收 HTTP/HTTPS URL。本地文件、`content://` 和资源 URI 不参与网络缓存键映射。
 - 缩略图与原图内容不同、尺寸或版本不同、账号权限范围不同，必须使用不同键。
 - 同一个完整 URL 如果同时作为原图和缩略图，映射中的缓存键必须一致。
 - 若按 URL 删除鉴权参数，应使用 URI 解析器，仅删除业务明确确认不影响内容的参数。

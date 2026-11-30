@@ -1,6 +1,8 @@
 package cc.shinichi.library.util
 
+import android.net.Uri
 import androidx.core.net.toUri
+import java.io.File
 
 /**
  * 仓库: <a href="http://git.xiaozhouintel.com/root/C-UI-App-Android">...</a>
@@ -12,16 +14,23 @@ import androidx.core.net.toUri
 object UtilExt {
 
     fun String.isLocalFile(): Boolean {
+        return toLocalImageUri() != null
+    }
+
+    /**
+     * 将库支持的本地地址统一转换为 Uri。
+     * 原始文件路径必须通过 Uri.fromFile 转换，避免路径中的空格、# 等字符被误解析。
+     */
+    internal fun String.toLocalImageUri(): Uri? {
         val uri = this.toUri()
         val scheme = uri.scheme?.lowercase()
 
         return when {
-            scheme == "file" -> true
-            scheme == "content" -> true
-            scheme == "android.resource" -> true
-            scheme == null && this.startsWith("/") -> true
-            this.startsWith("file:///android_asset/") -> true // 特殊处理 assets
-            else -> false
+            scheme == "file" -> uri
+            scheme == "content" -> uri
+            scheme == "android.resource" -> uri
+            scheme == null && this.startsWith("/") -> Uri.fromFile(File(this))
+            else -> null
         }
     }
 }

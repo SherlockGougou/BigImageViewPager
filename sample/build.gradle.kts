@@ -80,6 +80,8 @@ dependencies {
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.mockwebserver)
+    androidTestImplementation(libs.media3.exoplayer)
+    androidTestImplementation(libs.media3.ui)
 
     // AndroidX
     implementation(libs.androidx.constraintlayout)
